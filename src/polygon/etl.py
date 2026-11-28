@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 import time
 from datetime import datetime, timezone
 from decimal import Decimal, getcontext
@@ -34,7 +35,13 @@ def guardar_json(ruta, contenido):
 def exportar_csv(ruta, tabla):
     temporal = ruta.with_suffix(".csv.tmp")
     tabla.to_csv(temporal, index=False, encoding="utf-8-sig")
-    temporal.replace(ruta)
+    try:
+        temporal.replace(ruta)
+    except PermissionError:
+        # Algunos visores de Windows permiten escribir, pero bloquean reemplazar el CSV.
+        # El temporal completo se conserva hasta terminar la copia.
+        shutil.copyfile(temporal, ruta)
+        temporal.unlink()
 
 
 class ClientePolygon:

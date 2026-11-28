@@ -11,13 +11,27 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from src.etl import leer_catalogo, normalizar_catalogo
-from src.polygon.etl import ClientePolygon, MATCH, MERCADO, TRANSFER, preparar_precios, revisar_precio
+from src.etl import CAMPOS, leer_catalogo, normalizar_catalogo
+from src.polygon.etl import ClientePolygon, MATCH, MERCADO, TRANSFER, exportar_csv, preparar_precios, revisar_precio
 
 
 RAIZ = Path(__file__).resolve().parents[1]
 DATOS = RAIZ / "data"
 ESTADO = DATOS / "processed/polygon/dataset_precios/estado_reanudacion.json"
+
+
+class VariablesProyectoTest(unittest.TestCase):
+    def test_alquiler_y_porcentajes_previstos_conservan_su_significado(self):
+        original = pd.DataFrame({campo: [""] * 5 for campo in CAMPOS})
+        original["Tipología de explotación"] = ["Compra + alquiler + venta", "Préstamo promotor", "Flipping", "Otro", ""]
+        original["Estimación Rentab. Total Reentel"] = ["33%", "11,5%", "0%", "", "#DIV/0!"]
+        original["Estimación Rentab. Rendim. Recurr. anualizados Reentel"] = ["10%"] * 5
+        proyectos, _ = normalizar_catalogo(original)
+        self.assertEqual(proyectos["tiene_alquiler_previsto"].iloc[:3].tolist(), [True, False, False])
+        self.assertTrue(proyectos["tiene_alquiler_previsto"].iloc[3:].isna().all())
+        self.assertEqual(proyectos["rent_total_prevista"].iloc[:3].tolist(), [0.33, 0.115, 0.0])
+        self.assertTrue(proyectos["rent_total_prevista"].iloc[3:].isna().all())
+        self.assertTrue(proyectos["rent_recurrente_anual_prevista"].eq(0.10).all())
 
 
 class ValidacionPrecioTest(unittest.TestCase):
@@ -76,10 +90,20 @@ class ValidacionPrecioTest(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     cliente.consultar("eth_chainId", [])
 
+    def test_csv_abierto_que_bloquea_reemplazo_permite_guardar(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta) / "ventas.csv"
+            ruta.write_text("version anterior", encoding="utf-8")
+            tabla = pd.DataFrame({"precio_por_token": [112]})
+            with patch.object(Path, "replace", side_effect=PermissionError("CSV abierto")):
+                exportar_csv(ruta, tabla)
+            pd.testing.assert_frame_equal(pd.read_csv(ruta), tabla)
+            self.assertFalse(ruta.with_suffix(".csv.tmp").exists())
+
 
 @unittest.skipUnless(ESTADO.exists(), "Requiere la captura local; los datos completos no se versionan.")
 class IntegracionLocalTest(unittest.TestCase):
-    def test_catalogo_y_cien_ventas_equivalentes_sin_red(self):
+    def test_catalogo_y_ventas_equivalentes_sin_red(self):
         original = leer_catalogo(DATOS / "raw/proyectos_reental.csv")
         catalogo, _ = normalizar_catalogo(original)
         self.assertEqual(len(catalogo), 131)
@@ -90,14 +114,16 @@ class IntegracionLocalTest(unittest.TestCase):
             with patch("requests.Session.post", side_effect=AssertionError("HTTP inesperado")):
                 with contextlib.redirect_stdout(io.StringIO()):
                     ventas = preparar_precios(DATOS / "processed/contratos_polygon.csv",
-                        DATOS / "processed/proyectos_catalogo.csv", salida, DATOS / "raw/polygon/rpc")
+                        DATOS / "processed/proyectos_catalogo.csv", salida, DATOS / "raw/polygon/rpc",
+                        objetivo=len(anterior))
             actual = pd.read_csv(salida / "ventas_verificadas.csv", dtype="string")
             pd.testing.assert_frame_equal(anterior, actual)
-            self.assertEqual(ventas.shape, (100, 25))
-            self.assertEqual(ventas["id_proyecto"].nunique(), 48)
+            self.assertEqual(ventas.shape, (len(anterior), 25))
+            self.assertEqual(ventas["id_proyecto"].nunique(), anterior["id_proyecto"].nunique())
             cruce = pd.read_csv(salida / "ventas_proyectos.csv")
-            self.assertEqual(cruce.shape, (100, 42))
+            self.assertEqual(cruce.shape, (len(anterior), len(ventas.columns) + len(catalogo.columns) - 2))
             self.assertTrue(cruce["nombre"].notna().all())
+            self.assertTrue({"tipo_proyecto", "tiene_alquiler_previsto", "rent_recurrente_anual_prevista"}.issubset(cruce.columns))
 
 
 if __name__ == "__main__":

@@ -32,10 +32,19 @@ CAMPOS = {
     "Estimación Nº Meses desde Lanzamiento": "plazo_previsto_meses",
     "Estimación Rentab. Total (Alq. + Plusv.) anualizado Reentel": "rent_anual_prevista",
     "Real Rentab. Total Anualizada Reentel": "rent_anual_real",
+    "Tipología de explotación": "tipo_proyecto",
+    "Tipología de Dividendo": "tipo_dividendo",
+    "Emisión de Tokenización": "emision_tokenizacion",
+    "Estimación Rentab. Total Reentel": "rent_total_prevista",
+    "Estimación Rentab. Rendim. Recurr. anualizados Reentel": "rent_recurrente_anual_prevista",
+    "Estimación Rentab. Plusvalía Reentel": "plusvalia_prevista",
+    "Estimación fecha Inicio de Renta desde Lanzamiento": "fecha_inicio_renta_prevista",
 }
 NUMERICAS = ["tokens_publicados", "precio_emision", "importe_eur", "importe_usd_fuente", "plazo_previsto_meses"]
-FECHAS = ["fecha_lanzamiento", "fecha_financiacion", "fecha_fin_prevista", "fecha_fin_real"]
-RENTABILIDADES = ["rent_anual_prevista", "rent_anual_real"]
+FECHAS = ["fecha_lanzamiento", "fecha_financiacion", "fecha_fin_prevista", "fecha_fin_real", "fecha_inicio_renta_prevista"]
+RENTABILIDADES = ["rent_anual_prevista", "rent_anual_real", "rent_total_prevista",
+                 "rent_recurrente_anual_prevista", "plusvalia_prevista"]
+TIPOS_ALQUILER = {"Compra + alquiler + venta": True, "Préstamo promotor": False, "Flipping": False}
 OBLIGATORIAS = ["id_proyecto", "nombre", "fecha_lanzamiento", "precio_emision", "moneda", "importe_proyecto"]
 
 
@@ -125,6 +134,7 @@ def normalizar_catalogo(original: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFr
         proyectos["moneda"].eq("EUR"),
         proyectos["importe_usd_fuente"].where(proyectos["moneda"].eq("USD")),
     )
+    proyectos["tiene_alquiler_previsto"] = proyectos["tipo_proyecto"].map(TIPOS_ALQUILER).astype("boolean")
     return proyectos, texto
 
 
@@ -155,6 +165,7 @@ def revisar_catalogo(proyectos: pd.DataFrame, texto: pd.DataFrame) -> dict[str, 
         "cerrado_sin_resultado_o_fecha": cerrados & proyectos[["rent_anual_real", "fecha_fin_real"]].isna().any(axis=1),
         "resultado_en_proyecto_no_cerrado": ~cerrados & proyectos["rent_anual_real"].notna(),
         "conversion_no_valida": fallos.any(axis=1),
+        "tipo_proyecto_desconocido": proyectos["tipo_proyecto"].notna() & ~proyectos["tipo_proyecto"].isin(TIPOS_ALQUILER),
     }).fillna(False)
     incidencias = pd.concat([proyectos[["id_proyecto", "nombre"]], revisiones], axis=1)
     return {
@@ -189,7 +200,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     for nombre, tabla in archivos.items():
         tabla.to_csv(args.output / nombre, index=False, encoding="utf-8-sig", date_format="%Y-%m-%d")
-    comparables = proyectos["estado"].eq("CERRADO") & proyectos[RENTABILIDADES].notna().all(axis=1)
+    comparables = proyectos["estado"].eq("CERRADO") & proyectos[["rent_anual_prevista", "rent_anual_real"]].notna().all(axis=1)
     print("Proyectos conservados:", len(proyectos))
     print("Cerrados con previsión y resultado publicados:", int(comparables.sum()))
     print("Contratos con formato válido y sin duplicados:", len(archivos["contratos_polygon.csv"]))
